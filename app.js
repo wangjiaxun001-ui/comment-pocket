@@ -8,6 +8,53 @@ try {model=JSON.parse(localStorage.getItem(pointer)||'{}')} catch {model={}}
 for(const k of ['batches','cards','notes','works'])if(!Array.isArray(model[k]))model[k]=[];
 let mode=model.batches.length?'mine':'sample',sort='hot',category='',active='',groups=[],tab='single',editingCard=null;
 const drafts=new Map(),cardDrafts=new Map();
+const draftStore=TopicDrafts.create(localStorage),draftBases=new Map(),draftNotices=new Map(),conflictDrafts=new Map();
+function restoreCardDraft(c){
+ if(cardDrafts.has(c.key))return;
+ try{
+  const saved=draftStore.read(c.key);
+  if(!saved||TopicDrafts.sameFields(saved.fields,c.fields))return;
+  if(!TopicDrafts.sameFields(saved.base,c.fields)){
+   conflictDrafts.set(c.key,saved);
+   draftNotices.set(c.key,'找到一份旧草稿，已保存内容后来有过修改。可查看草稿后再决定是否保存。');return;
+  }
+  cardDrafts.set(c.key,saved.fields);draftBases.set(c.key,saved.base);
+  draftNotices.set(c.key,'已恢复上次草稿，点「保存修改」更新选题。');
+ }catch{draftNotices.set(c.key,'上次草稿暂时无法读取，请检查浏览器存储。')}
+}
+for(const card of model.cards)restoreCardDraft(card);
+function finishCardDraft(key){
+ cardDrafts.delete(key);draftBases.delete(key);draftNotices.delete(key);conflictDrafts.delete(key);drafts.delete(key);
+ try{
+  const saved=draftStore.read(key),committed=model.cards.find(c=>c.key===key)?.fields;
+  if(saved&&committed&&TopicDrafts.sameFields(saved.fields,committed))draftStore.remove(key);
+ }catch{tell('选题已保存，旧草稿暂未清理。')}
+}
+function keepCardDraft(c,f,card){
+ cardDrafts.set(c.key,f);
+ conflictDrafts.delete(c.key);
+ if(!draftBases.has(c.key))draftBases.set(c.key,{...c.fields});
+ try{
+  draftStore.write(c.key,f,draftBases.get(c.key));
+  draftNotices.set(c.key,'草稿已自动暂存，刷新后可继续；点「保存修改」更新选题。');
+ }catch(error){draftNotices.set(c.key,error.message||'草稿暂存失败，请先复制保留当前文字。')}
+ card.querySelector('[data-draft-status]').textContent=draftNotices.get(c.key);
+ // Do not rebuild the editor during typing: keep Chinese input and the caret intact.
+}
+function saveEditedCard(c,fields,extra={}){
+ try{
+  const stored=localStorage.getItem(pointer),latest=stored?JSON.parse(stored):model;
+  if(!Array.isArray(latest.cards))throw Error('选题库暂时无法读取，请先复制当前文字。');
+  const current=latest.cards.find(item=>item.key===c.key);
+  if(!current)throw Error('这张选题已不在库里，请先复制当前文字。');
+  const base=draftBases.get(c.key)||c.fields;
+  if(!TopicDrafts.sameFields(base,current.fields)&&!TopicDrafts.sameFields(fields,current.fields)){
+   if(!window.confirm('这张选题在另一页保存过新内容。要用当前草稿更新它吗？点「取消」会保留当前草稿和已保存内容。'))return false;
+  }
+  model={...latest};for(const key of ['batches','notes','works'])model[key]??=[];
+  return saveCard({...current,fields:{...fields},...extra});
+ }catch(error){tell(error.message||'保存失败，请先复制保留当前文字。');return false}
+}
 const allNotes=()=>[...libraryNotes,...model.notes];
 const persist=()=>{try{localStorage.setItem(pointer,JSON.stringify(model));return true}catch{tell('当前浏览器未能保存，请先复制你的选题卡');return false}};
 let toastTimer;
@@ -68,7 +115,7 @@ function evidenceRow(r){
 function editor(f){
  return '<div class="edit"><label>我的选题<input data-field="title" value="'+esc(f.title)+'"></label><label>我的写作思路<textarea rows="3" data-field="idea" placeholder="这条想讲什么？准备借鉴哪一点？">'+esc(f.idea||'')+'</textarea></label><label>第一镜怎么拍<textarea rows="2" data-field="shot" placeholder="写下人物、物件和动作">'+esc(f.shot)+'</textarea></label><label>还想追问什么<input data-field="ask" value="'+esc(f.ask)+'" placeholder="给观众或采访对象留一个问题"></label></div>';
 }
-function bindFields(box,f){box.querySelectorAll('[data-field]').forEach(e=>e.oninput=()=>f[e.dataset.field]=e.value)}
+function bindFields(box,f,changed=()=>{}){box.querySelectorAll('[data-field]').forEach(e=>e.oninput=()=>{f[e.dataset.field]=e.value;changed()})}
 function drawDetail(g){
  const f=draft(g),hits=suggestedNotes(g,allNotes());
  const shown=g.rows.filter(r=>!$('answeredTopics').checked||r.replies.some(t=>t.author));
@@ -98,11 +145,28 @@ function saveCard(c){
  if(!persist()){model.cards=previous;return false}
  tell(i>=0?'已更新选题卡':'已存入选题夹');$('savedCount').textContent=model.cards.length;return true;
 }
+function restoreNewCardDraft(){
+ try{
+  const saved=draftStore.readNew();if(!saved)return;
+  $('newCardTitle').value=saved.title||'';$('newCardIdea').value=saved.idea||'';$('newCardShot').value=saved.shot||'';
+  $('newCardDraftStatus').textContent='已恢复上次没写完的选题，可以接着写。';
+ }catch{$('newCardDraftStatus').textContent='草稿暂时无法读取，请检查浏览器存储。'}
+}
+restoreNewCardDraft();
 $('newCard').onclick=()=>{$('newCardDialog').showModal();$('newCardTitle').focus()};
+$('newCardForm').addEventListener('input',()=>{
+ try{
+  draftStore.writeNew({title:$('newCardTitle').value,idea:$('newCardIdea').value,shot:$('newCardShot').value});
+  $('newCardDraftStatus').textContent='草稿已自动暂存，关闭后重新打开可继续。';
+ }catch(error){$('newCardDraftStatus').textContent=error.message||'草稿暂存失败，请先复制保留当前文字。'}
+});
 $('newCardForm').onsubmit=e=>{
  e.preventDefault();
+ const submitted={title:$('newCardTitle').value,idea:$('newCardIdea').value,shot:$('newCardShot').value};
  const card={key:'idea:'+crypto.randomUUID(),origin:'manual',fields:{title:$('newCardTitle').value.trim(),idea:$('newCardIdea').value.trim(),shot:$('newCardShot').value.trim(),ask:'',note:'',noteTitle:'',noteUrl:''},evidence:[],sample:false,status:'planned',date:new Date().toLocaleDateString('zh-CN')};
  if(!saveCard(card))return;
+ try{const saved=draftStore.readNew();if(saved&&TopicDrafts.sameFields(saved,submitted))draftStore.removeNew()}catch{tell('选题已保存，旧草稿暂未清理。')}
+ $('newCardDraftStatus').textContent='写到一半也会暂存，关闭后可继续。';
  $('newCardDialog').close();e.target.reset();openSavedCard(card.key);
 };
 function openSavedCard(key){
@@ -170,7 +234,8 @@ function drawCards(){
  if(!model.cards.length){box.innerHTML='<p class="empty">有想法就点「＋ 新建选题」，也可以从评论或视频里存入选题卡。</p>';filterSavedCards();return}
  for(const c of [...model.cards].sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned))){
   const card=document.createElement('div');card.className='savedcard';
-  if(editingCard===c.key&&!cardDrafts.has(c.key))cardDrafts.set(c.key,{...c.fields});
+  restoreCardDraft(c);
+  if(editingCard===c.key&&!cardDrafts.has(c.key)){cardDrafts.set(c.key,{...c.fields});draftBases.set(c.key,{...c.fields})}
   const f=cardDrafts.get(c.key)||{...c.fields};
   card.dataset.pinned=String(!!c.pinned);
   card.dataset.archived=String(!!c.archived);
@@ -179,9 +244,16 @@ function drawCards(){
    words.push(row.text,row.work,row.url,...(row.replies || []).map(reply=>reply.text));
   }
   card.dataset.searchText=words.join('\n').toLowerCase();
-  card.innerHTML='<span class="small">'+(c.origin==='manual'?'我的灵感':c.sample?'样本选题':'我的评论')+' · '+esc(c.date)+(cardDrafts.has(c.key)?' · 修改未保存':'')+'</span><h3>'+esc(f.title)+'</h3>'+
+  card.innerHTML='<span class="small">'+(c.origin==='manual'?'我的灵感':c.sample?'样本选题':'我的评论')+' · '+esc(c.date)+'</span><h3>'+esc(f.title)+'</h3><p class="small draft-status" data-draft-status role="status">'+esc(draftNotices.get(c.key)||(cardDrafts.has(c.key)?'修改后会自动暂存草稿；点「保存修改」更新选题。':''))+'</p>'+
    (editingCard===c.key?editor(f)+'<details><summary>查看来源与笔记</summary>'+(c.evidence||[]).map(evidenceRow).join('')+esc(f.note||'')+'</details>':(f.idea?'<p class="card-idea"><b>写作思路</b><br>'+esc(f.idea)+'</p>':'')+'<p class="card-shot">'+esc(f.shot||'待补充第一镜')+'</p>')+
-   '<div class="actions"><button data-pin aria-pressed="'+!!c.pinned+'">'+(c.pinned?'已置顶':'置顶')+'</button><select data-status aria-label="拍摄状态"><option value="planned">待拍</option><option value="filmed">已拍</option></select><button data-edit>'+(editingCard===c.key?'保存修改':'编辑')+'</button><button data-copy>复制</button><button data-archive>'+(c.archived?'恢复选题':'归档')+'</button></div>';
+   '<div class="actions">'+(conflictDrafts.has(c.key)?'<button data-view-draft>查看旧草稿</button>':'')+'<button data-pin aria-pressed="'+!!c.pinned+'">'+(c.pinned?'已置顶':'置顶')+'</button><select data-status aria-label="拍摄状态"><option value="planned">待拍</option><option value="filmed">已拍</option></select><button data-edit>'+(editingCard===c.key?'保存修改':'编辑')+'</button><button data-copy>复制</button><button data-archive>'+(c.archived?'恢复选题':'归档')+'</button></div>';
+  const viewDraft=card.querySelector('[data-view-draft]');
+  if(viewDraft)viewDraft.onclick=()=>{
+   const saved=conflictDrafts.get(c.key);if(!saved)return;
+   if(cardDrafts.has(c.key)&&!TopicDrafts.sameFields(cardDrafts.get(c.key),c.fields))return tell('请先保存当前编辑，再查看旧草稿。');
+   cardDrafts.set(c.key,{...saved.fields});draftBases.set(c.key,saved.base);conflictDrafts.delete(c.key);
+   draftNotices.set(c.key,'正在查看旧草稿，核对后点「保存修改」更新选题。');editingCard=c.key;drawCards();
+  };
   const status=card.querySelector('[data-status]');
   status.value=c.status==='filmed'?'filmed':'planned';
   status.onchange=()=>{
@@ -197,11 +269,11 @@ function drawCards(){
    const current=model.cards.find(item=>item.key===c.key);
    // Save an in-progress edit together with the archive action; never drop its text.
    const fields=cardDrafts.get(c.key)||current.fields;
-   if(!saveCard({...current,fields:{...fields},archived:!current.archived}))return;
-   cardDrafts.delete(c.key);drafts.delete(c.key);if(editingCard===c.key)editingCard=null;
+   if(!saveEditedCard(c,fields,{archived:!current.archived}))return;
+   if(!conflictDrafts.has(c.key))finishCardDraft(c.key);if(editingCard===c.key)editingCard=null;
    drawCards();tell(current.archived?'已恢复到使用中':'已归档，可在「已归档」中恢复');
   };
-  bindFields(card,f);card.querySelector('[data-edit]').onclick=()=>{if(editingCard===c.key){if(!f.title.trim())return tell('请先写一个选题标题');const current=model.cards.find(item=>item.key===c.key);if(!saveCard({...current,fields:{...f}}))return;drafts.delete(c.key);cardDrafts.delete(c.key);editingCard=null}else editingCard=c.key;drawCards()};
+  bindFields(card,f,()=>keepCardDraft(c,f,card));card.querySelector('[data-edit]').onclick=()=>{if(editingCard===c.key){if(!f.title.trim())return tell('请先写一个选题标题');if(!saveEditedCard(c,f))return;finishCardDraft(c.key);editingCard=null}else editingCard=c.key;drawCards()};
   card.querySelector('[data-copy]').onclick=()=>copyCard({...c,fields:f});card.dataset.cardKey=c.key;showSpokenClips(card,c);box.append(card)
  }
  filterSavedCards();
@@ -212,7 +284,20 @@ function drawNotes(){
 }
 window.addEventListener('storage',event=>{
  if(event.key!==pointer||!event.newValue)return;
- try{const updated=JSON.parse(event.newValue);if(['cards','batches','notes'].every(k=>Array.isArray(updated[k]))){model=updated;model.works??=[];render();changeView(tab)}}catch{}
+ try{const updated=JSON.parse(event.newValue);if(['cards','batches','notes'].every(k=>Array.isArray(updated[k]))){
+  model=updated;model.works??=[];
+  if(tab==='saved'&&editingCard){
+   $('savedCount').textContent=model.cards.length;
+   const current=model.cards.find(c=>c.key===editingCard),base=draftBases.get(editingCard);
+   if(!current||base&&!TopicDrafts.sameFields(base,current.fields)){
+    const message='另一页更新了这张选题，当前输入已保留；保存时会让你核对。';
+    draftNotices.set(editingCard,message);
+    [...$('cards').children].find(el=>el.dataset.cardKey===editingCard)?.querySelector('[data-draft-status]')?.replaceChildren(document.createTextNode(message));
+   }
+   return;
+  }
+  render();changeView(tab);
+ }}catch{}
 });
 function mergeBatch(b){
  const prev=model.batches.find(x=>x.url===b.url);

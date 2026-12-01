@@ -21,3 +21,5 @@ nav{overflow-x:auto}nav button{white-space:nowrap}.single-form,.single-work,.sin
 .cardexports{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}.cardexports button:disabled{opacity:.5;cursor:default}.cardexports .small{flex:1 1 280px}.savedcard [data-archive]{font-weight:400;color:var(--muted)}
 
 .topic-backups{border:1px solid var(--line);border-radius:8px;padding:12px;margin:14px 0;background:var(--white)}.topic-backups p{margin:8px 0}.backup-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}#restoreError{color:#885b35;font-size:13px}#restoreTopicDialog button:disabled{opacity:.5;cursor:default}
+
+.draft-status:empty{display:none}.draft-status{color:var(--forest);font-size:12px;margin:6px 0}.draft-status,#newCardDraftStatus{overflow-wrap:anywhere}
